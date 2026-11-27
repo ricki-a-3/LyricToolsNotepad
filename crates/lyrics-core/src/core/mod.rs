@@ -27,6 +27,11 @@ pub use datamuse::{DatamuseError, find_synonyms, find_words_deep};
 pub use dict::warm_up;
 pub use rhymes::{RhymeKind, find_words_local};
 
+/// Is this (lowercase) word in the bundled pronouncing dictionary?
+pub fn is_dictionary_word(word: &str) -> bool {
+    dict::counts().contains_key(word)
+}
+
 /// One suggestion: the word, its syllable count, and a source-specific score.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct WordResult {

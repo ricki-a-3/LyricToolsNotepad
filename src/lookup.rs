@@ -94,6 +94,7 @@ impl LookupService {
             .name("lyric-offline".into())
             .spawn(move || {
                 core::warm_up();
+                lyrics_core::spell::warm_up();
                 while let Ok(mut job) = jobs.recv() {
                     // Skip straight to the newest queued job.
                     while let Ok(newer) = jobs.try_recv() {

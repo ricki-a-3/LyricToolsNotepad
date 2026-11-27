@@ -64,7 +64,7 @@ impl LyricApp {
             changed |= ui.checkbox(&mut self.settings.wrap, "Wrap long lines").changed();
             ui.horizontal(|ui| {
                 ui.label("Text size");
-                changed |= ui.add(egui::Slider::new(&mut self.settings.font_size, 10.0..=36.0).step_by(1.0)).changed();
+                changed |= ui.add(egui::Slider::new(&mut self.settings.font_size, 8.0..=60.0).step_by(0.5)).changed();
                 if ui.small_button("Reset").clicked() {
                     self.settings.font_size = Settings::default().font_size;
                     changed = true;
@@ -77,6 +77,40 @@ impl LyricApp {
             );
             for (mode, label) in [(Mode::Perfect, "Perfect"), (Mode::Near, "Near"), (Mode::Report, "Near + Perfect")] {
                 changed |= ui.radio_value(&mut self.settings.mode, mode, label).changed();
+            }
+
+            section(ui, "Spelling");
+            changed |= ui.checkbox(&mut self.settings.spell_check, "Underline misspelled words").changed();
+            ui.label(
+                RichText::new(
+                    "Slang, dropped g's (droppin') and contractions count as words. Right-click an \
+                     underlined word for fixes, or press F9 to jump to the next one.",
+                )
+                .weak(),
+            );
+            if self.settings.custom_words.is_empty() {
+                ui.label(
+                    RichText::new("Your dictionary is empty. Right-click a word \u{2192} Add to dictionary.")
+                        .small()
+                        .weak(),
+                );
+            } else {
+                ui.label(format!("Your dictionary ({} words):", self.settings.custom_words.len()));
+                let mut remove = None;
+                ui.horizontal_wrapped(|ui| {
+                    for word in &self.settings.custom_words {
+                        if ui
+                            .small_button(format!("{word}  \u{2715}"))
+                            .on_hover_text("Remove from your dictionary")
+                            .clicked()
+                        {
+                            remove = Some(word.clone());
+                        }
+                    }
+                });
+                if let Some(word) = remove {
+                    self.remove_from_dictionary(&word);
+                }
             }
 
             section(ui, "Windows right-click menu");

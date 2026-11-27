@@ -29,6 +29,12 @@ pub struct Settings {
     pub recent: Vec<PathBuf>,
     pub last_dir: Option<PathBuf>,
     pub window_size: Option<[f32; 2]>,
+    /// Keep the window above other apps (e.g. a DAW like FL Studio).
+    pub always_on_top: bool,
+    /// Underline misspelled words.
+    pub spell_check: bool,
+    /// Words added with "Add to dictionary" (lowercase).
+    pub custom_words: Vec<String>,
     /// Folder the Home dashboard lists and new lyrics are saved to.
     pub lyrics_dir: Option<PathBuf>,
     pub start_page: StartPage,
@@ -45,6 +51,9 @@ impl Default for Settings {
             recent: Vec::new(),
             last_dir: None,
             window_size: None,
+            always_on_top: false,
+            spell_check: true,
+            custom_words: Vec::new(),
             lyrics_dir: None,
             start_page: StartPage::Home,
             last_file: None,
