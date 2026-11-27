@@ -11,7 +11,7 @@ STAGE=dist/stage
 rm -rf dist && mkdir -p "$STAGE"
 cp target/x86_64-pc-windows-gnu/release/LyricToolsNotepad.exe "$STAGE/"
 cp LICENSE "$STAGE/LICENSE.txt"
-cp crates/lyrics-core/data/CMUDICT_LICENSE.txt assets/fonts/FONT_LICENSE.txt "$STAGE/"
+cp crates/lyrics-core/data/CMUDICT_LICENSE.txt crates/lyrics-core/data/WORDLIST_LICENSE.txt assets/fonts/FONT_LICENSE.txt "$STAGE/"
 
 # Installer first, so the portable zip can carry it too.
 SETUP="LyricToolsNotepad-${VERSION}-setup.exe"

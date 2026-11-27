@@ -19,6 +19,7 @@ use crate::settings::Settings;
 use crate::textutil::{
     byte_index, char_slice, color_for_count, is_whole_word_selection, line_at, match_case, word_span_at,
 };
+use lyrics_core::spell;
 
 const EDITOR_ID: &str = "lyric_editor";
 /// Wait this long after the selection stops changing (and the mouse is up)
@@ -92,6 +93,19 @@ pub struct Pending {
     end: usize,
 }
 
+/// The right-click menu for a misspelled word.
+pub struct SpellMenu {
+    /// Chars `start..end` of the word in the document.
+    start: usize,
+    end: usize,
+    word: String,
+    suggestions: Vec<String>,
+    pos: Pos2,
+}
+
+/// Don't flag the word you're in the middle of typing.
+const TYPING_GRACE_SECS: f64 = 1.5;
+
 // --- styled layout ------------------------------------------------------------------
 
 struct Palette {
@@ -139,6 +153,21 @@ fn heading_scale(level: u8) -> f32 {
         1 => 1.55,
         2 => 1.3,
         _ => 1.12,
+    }
+}
+
+/// A wavy underline from `x0` to `x1`.
+fn squiggle(painter: &egui::Painter, x0: f32, x1: f32, y: f32, color: Color32) {
+    let mut points = Vec::new();
+    let mut x = x0;
+    let mut up = true;
+    while x <= x1 {
+        points.push(Pos2::new(x, if up { y - 1.5 } else { y }));
+        up = !up;
+        x += 2.5;
+    }
+    if points.len() > 1 {
+        painter.add(Shape::line(points, Stroke::new(1.0, color)));
     }
 }
 
@@ -374,7 +403,20 @@ impl LyricApp {
         if pending.start != pending.end && char_slice(&self.text, pending.start, pending.end) != word {
             return;
         }
-        match Popup::new(groups, mode == Mode::Report, pending.start, pending.end, word.clone()) {
+        // A misspelled word gets spelling suggestions above its rhymes.
+        let mut groups = groups;
+        let mut show_headers = mode == Mode::Report;
+        if !mode.is_network() && self.settings.spell_check && !self.word_ok(&word) {
+            let fixes: Vec<WordResult> = spell::suggestions(&word, 6)
+                .into_iter()
+                .map(|w| WordResult { syllables: core::syllables_for_word(&w), word: w, score: 0 })
+                .collect();
+            if !fixes.is_empty() {
+                groups.insert(0, ("Did you mean", fixes));
+                show_headers = true;
+            }
+        }
+        match Popup::new(groups, show_headers, pending.start, pending.end, word.clone()) {
             Some(popup) => {
                 if mode.is_network() {
                     self.flash(
@@ -557,6 +599,12 @@ impl LyricApp {
         if pressed(Modifiers::NONE, Key::F7) {
             self.one_shot(ctx, Mode::Synonyms);
         }
+        if self.spell_menu.is_some() && pressed(Modifiers::NONE, Key::Escape) {
+            self.spell_menu = None;
+        }
+        if pressed(Modifiers::NONE, Key::F9) {
+            self.next_misspelling(ctx);
+        }
         if pressed(Modifiers::NONE, Key::F8) {
             self.one_shot(ctx, Mode::Deep);
         }
@@ -634,6 +682,10 @@ impl LyricApp {
             if item(ui, "Unfold All Sections", "") {
                 self.fold_all(false);
             }
+            ui.separator();
+            if item(ui, "Next Spelling Mistake", "F9") {
+                self.next_misspelling(&ctx);
+            }
         });
         ui.menu_button("View", |ui| {
             if item(ui, "Bigger Text", "Ctrl+=") {
@@ -647,6 +699,9 @@ impl LyricApp {
             }
             ui.separator();
             if ui.checkbox(&mut self.settings.wrap, "Word Wrap").changed() {
+                self.save_settings();
+            }
+            if ui.checkbox(&mut self.settings.spell_check, "Check Spelling").changed() {
                 self.save_settings();
             }
         });
@@ -753,6 +808,19 @@ impl LyricApp {
         let syl = self.line_syllables(&line);
         ui.label(format!("Mode: {}", self.settings.mode.title()));
         ui.separator();
+        let mistakes = self.misspelled_count();
+        if mistakes > 0 {
+            let label = egui::RichText::new(format!("{mistakes} spelling")).color(if self.settings.dark {
+                Color32::from_rgb(0xff, 0x7a, 0x7a)
+            } else {
+                Color32::from_rgb(0xc6, 0x28, 0x28)
+            });
+            let ctx = ui.ctx().clone();
+            if ui.link(label).on_hover_text("Go to the next spelling mistake (F9)").clicked() {
+                self.next_misspelling(&ctx);
+            }
+            ui.separator();
+        }
         ui.label(format!("{syl} syllable{}", if syl == 1 { "" } else { "s" }));
         ui.separator();
         ui.label(format!("Ln {}, Col {col}", line_no + 1));
@@ -831,6 +899,8 @@ impl LyricApp {
         if output.response.changed() {
             self.dirty = true;
             self.popup = None;
+            self.spell_menu = None;
+            self.last_edit_at = ctx.input(|i| i.time);
         }
         // egui only reports the selection while the editor has focus.
         // Clicking a toolbar button takes focus away, so keep the last known
@@ -860,6 +930,16 @@ impl LyricApp {
         }
 
         self.paint_gutter(ui, &output, gutter_w, &lines, &blocks, &hidden, id);
+        self.paint_spelling(ui, &output, &lines, &hidden);
+
+        // Right-click a misspelled word for suggestions.
+        if output.response.secondary_clicked()
+            && self.settings.spell_check
+            && let Some(pointer) = ctx.input(|i| i.pointer.interact_pos())
+        {
+            let cursor = output.galley.cursor_from_pos(pointer - output.galley_pos);
+            self.open_spell_menu(cursor.index.0, pointer);
+        }
 
         // Highlight-to-rhyme trigger: act once the selection has settled.
         let now = ctx.input(|i| i.time);
@@ -889,6 +969,216 @@ impl LyricApp {
             let anchor =
                 output.galley.pos_from_cursor(CCursor::new(popup.start)).translate(output.galley_pos.to_vec2());
             self.show_popup(&ctx, Pos2::new(anchor.left(), anchor.bottom() + 2.0));
+        }
+        self.show_spell_menu(&ctx);
+    }
+
+    // --- spelling ------------------------------------------------------------------
+
+    fn word_ok(&self, word: &str) -> bool {
+        self.spell_ignored.contains(&word.to_lowercase()) || spell::is_correct(word, &self.spell_custom)
+    }
+
+    /// Byte ranges of misspelled words in a line (cached per line text).
+    fn misspelled_in(&mut self, line: &str) -> Vec<std::ops::Range<usize>> {
+        if !self.spell_cache.contains_key(line) {
+            if self.spell_cache.len() > 20_000 {
+                self.spell_cache.clear();
+            }
+            self.spell_cache.insert(line.to_string(), spell::misspelled(line, &self.spell_custom));
+        }
+        self.spell_cache[line]
+            .iter()
+            .filter(|r| !self.spell_ignored.contains(&line[(*r).clone()].to_lowercase()))
+            .cloned()
+            .collect()
+    }
+
+    /// How many misspelled words the document has.
+    pub(crate) fn misspelled_count(&mut self) -> usize {
+        if !self.settings.spell_check {
+            return 0;
+        }
+        let lines: Vec<String> = self.text.split('\n').map(str::to_string).collect();
+        lines.iter().map(|l| self.misspelled_in(l).len()).sum()
+    }
+
+    /// Red wavy underlines under misspelled words.
+    fn paint_spelling(
+        &mut self,
+        ui: &egui::Ui,
+        output: &egui::text_edit::TextEditOutput,
+        lines: &[String],
+        hidden: &HashSet<usize>,
+    ) {
+        if !self.settings.spell_check {
+            return;
+        }
+        let clip = ui.clip_rect();
+        let painter = ui.painter().with_clip_rect(clip);
+        let color =
+            if self.settings.dark { Color32::from_rgb(0xff, 0x5c, 0x5c) } else { Color32::from_rgb(0xd3, 0x2f, 0x2f) };
+        let offset = output.galley_pos.to_vec2();
+        let typing = output.response.has_focus() && ui.input(|i| i.time) - self.last_edit_at < TYPING_GRACE_SECS;
+        if typing {
+            ui.ctx().request_repaint_after(std::time::Duration::from_secs_f64(TYPING_GRACE_SECS));
+        }
+        let mut line_start = 0;
+        for (i, line) in lines.iter().enumerate() {
+            let len = line.chars().count();
+            if !hidden.contains(&i) {
+                let first = output.galley.pos_from_cursor(CCursor::new(line_start)).translate(offset);
+                let last = output.galley.pos_from_cursor(CCursor::new(line_start + len)).translate(offset);
+                if last.bottom() >= clip.top() && first.top() <= clip.bottom() {
+                    for range in self.misspelled_in(line) {
+                        let start = line_start + line[..range.start].chars().count();
+                        let end = line_start + line[..range.end].chars().count();
+                        if typing && (start..=end).contains(&self.caret) {
+                            continue; // still being typed
+                        }
+                        let a = output.galley.pos_from_cursor(CCursor::new(start)).translate(offset);
+                        let b = output.galley.pos_from_cursor(CCursor::new(end)).translate(offset);
+                        if (a.top() - b.top()).abs() < 1.0 {
+                            squiggle(&painter, a.left(), b.left(), a.bottom() - 1.5, color);
+                        }
+                    }
+                }
+            }
+            line_start += len + 1;
+        }
+    }
+
+    fn open_spell_menu(&mut self, char_index: usize, pos: Pos2) {
+        let (_, line_start, line) = line_at(&self.text, char_index);
+        let at = byte_index(line, char_index - line_start);
+        let Some(range) = spell::word_at(line, at) else { return };
+        let word = line[range.clone()].to_string();
+        if self.word_ok(&word) {
+            return;
+        }
+        let start = line_start + line[..range.start].chars().count();
+        let end = line_start + line[..range.end].chars().count();
+        self.popup = None;
+        self.spell_menu = Some(SpellMenu { start, end, suggestions: spell::suggestions(&word, 6), word, pos });
+    }
+
+    fn show_spell_menu(&mut self, ctx: &egui::Context) {
+        enum Choice {
+            Replace(String),
+            Add,
+            Ignore,
+        }
+        let Some(menu) = &self.spell_menu else { return };
+        let mut choice = None;
+        let area = egui::Area::new(Id::unique("spell_menu"))
+            .order(Order::Foreground)
+            .fixed_pos(menu.pos)
+            .constrain(true)
+            .show(ctx, |ui| {
+                egui::Frame::popup(ui.style()).inner_margin(6).show(ui, |ui| {
+                    ui.set_min_width(200.0);
+                    ui.label(egui::RichText::new(format!("Spelling: \u{201C}{}\u{201D}", menu.word)).small().weak());
+                    if menu.suggestions.is_empty() {
+                        ui.label(egui::RichText::new("No suggestions").italics().weak());
+                    }
+                    for s in &menu.suggestions {
+                        if ui.add(egui::Button::new(egui::RichText::new(s).strong()).frame(false)).clicked() {
+                            choice = Some(Choice::Replace(s.clone()));
+                        }
+                    }
+                    ui.separator();
+                    if ui.add(egui::Button::new("Add to dictionary").frame(false)).clicked() {
+                        choice = Some(Choice::Add);
+                    }
+                    if ui
+                        .add(egui::Button::new("Ignore").frame(false))
+                        .on_hover_text("Ignore this word until you close the app")
+                        .clicked()
+                    {
+                        choice = Some(Choice::Ignore);
+                    }
+                });
+            });
+        let Some(menu) = self.spell_menu.take() else { return };
+        match choice {
+            Some(Choice::Replace(new)) => self.replace_word(menu.start, menu.end, &menu.word, &new),
+            Some(Choice::Add) => self.add_to_dictionary(ctx, &menu.word),
+            Some(Choice::Ignore) => {
+                self.spell_ignored.insert(menu.word.to_lowercase());
+            }
+            None => {
+                // Click anywhere else closes it (but not the right-click that
+                // just opened it).
+                let clicked_outside = ctx.input(|i| {
+                    (i.pointer.primary_pressed() || i.pointer.secondary_pressed())
+                        && i.pointer.interact_pos().is_some_and(|p| !area.response.rect.contains(p) && p != menu.pos)
+                });
+                if !clicked_outside {
+                    self.spell_menu = Some(menu);
+                }
+            }
+        }
+    }
+
+    fn replace_word(&mut self, start: usize, end: usize, expected: &str, new: &str) {
+        if char_slice(&self.text, start, end) != expected {
+            return;
+        }
+        let (b0, b1) = (byte_index(&self.text, start), byte_index(&self.text, end));
+        self.text.replace_range(b0..b1, new);
+        self.dirty = true;
+        let caret = start + new.chars().count();
+        self.set_cursor = Some((caret, caret));
+        self.last_word_signature = None;
+        self.focus_editor = true;
+    }
+
+    pub(crate) fn add_to_dictionary(&mut self, ctx: &egui::Context, word: &str) {
+        let word = word.to_lowercase().replace('\u{2019}', "'").trim_matches('\'').to_string();
+        if word.is_empty() || self.spell_custom.contains(&word) {
+            return;
+        }
+        self.spell_custom.insert(word.clone());
+        self.settings.custom_words.push(word.clone());
+        self.settings.custom_words.sort();
+        self.save_settings();
+        self.spell_cache.clear();
+        self.popup = None;
+        self.flash(ctx, format!("Added \u{201C}{word}\u{201D} to your dictionary"));
+    }
+
+    pub(crate) fn remove_from_dictionary(&mut self, word: &str) {
+        self.spell_custom.remove(word);
+        self.settings.custom_words.retain(|w| w != word);
+        self.save_settings();
+        self.spell_cache.clear();
+    }
+
+    /// Select the next misspelled word after the cursor (wrapping around);
+    /// the dropdown then offers "Did you mean" fixes.
+    pub(crate) fn next_misspelling(&mut self, ctx: &egui::Context) {
+        if !self.settings.spell_check {
+            return;
+        }
+        let lines: Vec<String> = self.text.split('\n').map(str::to_string).collect();
+        let mut found = Vec::new();
+        let mut line_start = 0;
+        for line in &lines {
+            for range in self.misspelled_in(line) {
+                found.push((
+                    line_start + line[..range.start].chars().count(),
+                    line_start + line[..range.end].chars().count(),
+                ));
+            }
+            line_start += line.chars().count() + 1;
+        }
+        let from = self.last_sel.map_or(self.caret, |(_, e)| e.max(self.caret));
+        match found.iter().find(|(s, _)| *s >= from).or(found.first()) {
+            Some(&(s, e)) => {
+                self.set_cursor = Some((s, e));
+                self.focus_editor = true;
+            }
+            None => self.flash(ctx, "No spelling mistakes"),
         }
     }
 

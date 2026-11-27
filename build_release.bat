@@ -20,6 +20,7 @@ mkdir "%STAGE%"
 copy /y target\release\LyricToolsNotepad.exe "%STAGE%\" >nul
 copy /y LICENSE "%STAGE%\LICENSE.txt" >nul
 copy /y crates\lyrics-core\data\CMUDICT_LICENSE.txt "%STAGE%\" >nul
+copy /y crates\lyrics-core\data\WORDLIST_LICENSE.txt "%STAGE%\" >nul
 copy /y assets\fonts\FONT_LICENSE.txt "%STAGE%\" >nul
 
 echo [3/4] Installer...

@@ -79,6 +79,40 @@ impl LyricApp {
                 changed |= ui.radio_value(&mut self.settings.mode, mode, label).changed();
             }
 
+            section(ui, "Spelling");
+            changed |= ui.checkbox(&mut self.settings.spell_check, "Underline misspelled words").changed();
+            ui.label(
+                RichText::new(
+                    "Slang, dropped g's (droppin') and contractions count as words. Right-click an \
+                     underlined word for fixes, or press F9 to jump to the next one.",
+                )
+                .weak(),
+            );
+            if self.settings.custom_words.is_empty() {
+                ui.label(
+                    RichText::new("Your dictionary is empty. Right-click a word \u{2192} Add to dictionary.")
+                        .small()
+                        .weak(),
+                );
+            } else {
+                ui.label(format!("Your dictionary ({} words):", self.settings.custom_words.len()));
+                let mut remove = None;
+                ui.horizontal_wrapped(|ui| {
+                    for word in &self.settings.custom_words {
+                        if ui
+                            .small_button(format!("{word}  \u{2715}"))
+                            .on_hover_text("Remove from your dictionary")
+                            .clicked()
+                        {
+                            remove = Some(word.clone());
+                        }
+                    }
+                });
+                if let Some(word) = remove {
+                    self.remove_from_dictionary(&word);
+                }
+            }
+
             section(ui, "Windows right-click menu");
             if cfg!(windows) {
                 let registered = *self.shell_registered.get_or_insert_with(winshell::is_registered);

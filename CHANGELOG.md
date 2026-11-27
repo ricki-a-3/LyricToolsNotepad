@@ -14,6 +14,10 @@
 - Windows: tidy in a narrow window: the tabs shrink to icons and the toolbar
   stays on one row, with what doesn't fit under **More…**
 - Windows: **Ctrl + mouse wheel** resizes the lyric text
+- Windows: **spell check made for lyrics**: red wavy underline on typos (not
+  on slang, dropped g's or contractions); right-click for fixes, Add to
+  dictionary or Ignore; double-click shows "Did you mean" above the rhymes;
+  F9 jumps to the next mistake; on/off and your dictionary in Settings
 
 ## 1.0.0
 

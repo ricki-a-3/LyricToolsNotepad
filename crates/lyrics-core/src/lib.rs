@@ -5,4 +5,5 @@
 pub mod core;
 pub mod library;
 pub mod markup;
+pub mod spell;
 pub mod textutil;

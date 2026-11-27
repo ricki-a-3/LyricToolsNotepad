@@ -160,6 +160,15 @@ pub struct LyricApp {
     /// Set while Ctrl+wheel is resizing text; settings are saved once it stops.
     pub(crate) font_size_changed_at: Option<f64>,
     pub(crate) counts: HashMap<String, u32>,
+    /// Spelling: the user's dictionary (from settings, as a set), words
+    /// ignored this session, misspelled byte ranges per line, and the
+    /// right-click suggestions menu.
+    pub(crate) spell_custom: HashSet<String>,
+    pub(crate) spell_ignored: HashSet<String>,
+    pub(crate) spell_cache: HashMap<String, Vec<std::ops::Range<usize>>>,
+    pub(crate) spell_menu: Option<crate::editor::SpellMenu>,
+    /// When the text was last edited (the word being typed isn't flagged yet).
+    pub(crate) last_edit_at: f64,
     pub(crate) folds: HashSet<(String, usize)>,
 
     // Home dashboard.
@@ -211,6 +220,11 @@ impl LyricApp {
             focus_editor: false,
             font_size_changed_at: None,
             counts: HashMap::new(),
+            spell_custom: HashSet::new(),
+            spell_ignored: HashSet::new(),
+            spell_cache: HashMap::new(),
+            spell_menu: None,
+            last_edit_at: 0.0,
             folds: HashSet::new(),
             library: Vec::new(),
             library_stale: true,
@@ -223,6 +237,7 @@ impl LyricApp {
             title: String::new(),
             applied_dark: None,
         };
+        app.spell_custom = app.settings.custom_words.iter().cloned().collect();
         if !Mode::ARMED.contains(&app.settings.mode) {
             app.settings.mode = Mode::Report;
         }
